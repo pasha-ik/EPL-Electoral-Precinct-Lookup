@@ -5,3 +5,5 @@ addressdata.xlsx
 polling_results.csv
 .DS_Store
 .tmp*
+elektor.zip
+.gitignore

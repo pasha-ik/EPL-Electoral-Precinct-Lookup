@@ -1,6 +1,4 @@
-"""
-Парсер участков: читает адреса из CSV/XLSX/XML, вводит их в сервис ЦИК и сохраняет результат в CSV.
-"""
+"""Парсер участков: читает персональный номер + адрес из CSV/XLSX/ODS/XML и сохраняет результат в CSV."""
 import argparse
 import asyncio
 import csv
@@ -39,7 +37,7 @@ def infer_address_field(fieldnames: Optional[List[str]]) -> Optional[str]:
     return fieldnames[0] if fieldnames else None
 
 def load_csv_addresses(path: Path, address_column: Optional[str]) -> List[Dict[str, str]]:
-    """Читаем адреса и при наличии первую колонку считаем ФИО."""
+    """Читаем адреса; первая колонка интерпретируется как персональный номер/ФИО."""
     with path.open(newline="", encoding="utf-8") as handle:
         sample = handle.read(2048)
         handle.seek(0)
@@ -47,6 +45,7 @@ def load_csv_addresses(path: Path, address_column: Optional[str]) -> List[Dict[s
             dialect = csv.Sniffer().sniff(sample)
         except csv.Error:
             dialect = csv.excel
+
         reader = csv.DictReader(handle, dialect=dialect)
         if reader.fieldnames:
             column = address_column or infer_address_field(reader.fieldnames)
@@ -57,27 +56,34 @@ def load_csv_addresses(path: Path, address_column: Optional[str]) -> List[Dict[s
                 addr = row.get(column, "").strip()
                 if not addr:
                     continue
-                # Предполагаем, что первая колонка — ФИО, если это не адресная колонка
-                name_field = reader.fieldnames[0]
-                voter_name = row.get(name_field, "").strip() if name_field and name_field != column else ""
-                rows.append({"voter_name": voter_name, "address": addr})
+                personal_number = ""
+                if reader.fieldnames:
+                    first_field = reader.fieldnames[0]
+                    if first_field != column:
+                        personal_number = row.get(first_field, "").strip()
+                rows.append({"personal_number": personal_number, "address": addr})
             if rows:
                 return rows
+
         handle.seek(0)
         simple_reader = csv.reader(handle, dialect=dialect)
         rows = []
         for row in simple_reader:
             if not row:
                 continue
-            addr = row[0].strip()
+            if len(row) == 1:
+                personal_number = ""
+                addr = row[0].strip()
+            else:
+                personal_number = row[0].strip()
+                addr = row[1].strip()
             if not addr:
                 continue
-            voter_name = row[1].strip() if len(row) > 1 else ""
-            rows.append({"voter_name": voter_name, "address": addr})
+            rows.append({"personal_number": personal_number, "address": addr})
         return rows
 
 def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: Optional[str]) -> List[Dict[str, str]]:
-    """Читаем Excel, угадываем колонку адреса и подтягиваем ФИО."""
+    """Читаем Excel, угадываем колонку адреса и подтягиваем персональный номер из первой колонки."""
     workbook = load_workbook(path, read_only=True, data_only=True)
     sheet = workbook[sheet_name] if sheet_name else workbook.active
     all_rows = list(sheet.iter_rows(values_only=True))
@@ -87,6 +93,7 @@ def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: 
     header = all_rows[0]
     header_names = [cell if isinstance(cell, str) else "" for cell in header]
     data_rows = all_rows[1:]
+    num_cols = max(len(r) for r in all_rows if r) if any(all_rows) else 0
 
     def resolve_column_index(addr_col: str) -> int:
         col = addr_col.strip()
@@ -106,6 +113,32 @@ def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: 
         hints = ("ул", "улица", "пр", "просп", "дом", "д.", "область", "район", "р-н", "шоссе", "пр-д", "пер", "проспект")
         return any(h in low for h in hints) or ("," in value and any(ch.isdigit() for ch in value))
 
+    def personal_index_for(addr_idx: Optional[int]) -> Optional[int]:
+        if num_cols == 0:
+            return None
+        if addr_idx is None:
+            return 0 if num_cols > 1 else None
+        if addr_idx == 0:
+            return 1 if num_cols > 1 else None
+        return 0
+
+    def collect_rows(addr_idx: int, personal_idx: Optional[int]) -> List[Dict[str, str]]:
+        out: List[Dict[str, str]] = []
+        for row in data_rows:
+            if row and len(row) > addr_idx and row[addr_idx]:
+                addr_val = str(row[addr_idx]).strip()
+                personal_val = ""
+                if personal_idx is not None and len(row) > personal_idx and row[personal_idx]:
+                    personal_val = str(row[personal_idx]).strip()
+                out.append({"personal_number": personal_val, "address": addr_val})
+        if not out and header and len(header) > addr_idx and header[addr_idx]:
+            addr_val = str(header[addr_idx]).strip()
+            personal_val = ""
+            if personal_idx is not None and len(header) > personal_idx and header[personal_idx]:
+                personal_val = str(header[personal_idx]).strip()
+            out.append({"personal_number": personal_val, "address": addr_val})
+        return out
+
     col_index: Optional[int] = None
     if address_column:
         col_index = resolve_column_index(address_column)
@@ -114,25 +147,13 @@ def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: 
         if inferred:
             col_index = header_names.index(inferred)
 
-    addresses: List[str] = []
-    rows_out: List[Dict[str, str]] = []
-    name_index = 0 if col_index != 0 else (1 if num_cols > 1 else None)
     if col_index is not None:
-        for row in data_rows:
-            if row and len(row) > col_index and row[col_index]:
-                addr_val = str(row[col_index]).strip()
-                voter_name = str(row[name_index]).strip() if name_index is not None and len(row) > name_index and row[name_index] else ""
-                rows_out.append({"voter_name": voter_name, "address": addr_val})
-        if not rows_out and header and len(header) > col_index and header[col_index]:
-            addr_val = str(header[col_index]).strip()
-            voter_name = str(header[name_index]).strip() if name_index is not None and len(header) > name_index and header[name_index] else ""
-            rows_out.append({"voter_name": voter_name, "address": addr_val})
+        rows_out = collect_rows(col_index, personal_index_for(col_index))
         if rows_out:
             return rows_out
 
-    num_cols = max(len(r) for r in all_rows if r)
     best_idx = None
-    best_score = -1
+    best_score = -1.0
     for idx in range(num_cols):
         col_values = [r[idx] for r in all_rows if r and len(r) > idx and r[idx]]
         score = sum(1 for val in col_values if looks_like_address(str(val))) / max(len(col_values), 1)
@@ -140,19 +161,67 @@ def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: 
             best_score = score
             best_idx = idx
     if best_idx is not None and best_score > 0:
-        for r in all_rows:
-            if r and len(r) > best_idx and r[best_idx]:
-                addr_val = str(r[best_idx]).strip()
-                voter_name = str(r[name_index]).strip() if name_index is not None and len(r) > name_index and r[name_index] else ""
-                rows_out.append({"voter_name": voter_name, "address": addr_val})
+        rows_out = collect_rows(best_idx, personal_index_for(best_idx))
         if rows_out:
             return rows_out
 
     for idx in range(num_cols):
         col_values = [str(r[idx]).strip() for r in all_rows if r and len(r) > idx and r[idx]]
         if col_values:
-            voter_name = str(all_rows[0][0]).strip() if all_rows and all_rows[0] else ""
-            return [{"voter_name": voter_name, "address": val} for val in col_values]
+            personal_val = str(all_rows[0][0]).strip() if all_rows and all_rows[0] else ""
+            return [{"personal_number": personal_val, "address": val} for val in col_values]
+    return []
+
+def load_ods_addresses(path: Path, address_column: Optional[str], sheet_name: Optional[str]) -> List[Dict[str, str]]:
+    """Читаем LibreOffice ODS без pandas: первая колонка — персональный номер, вторая — адрес."""
+    try:
+        from odf import text  # type: ignore
+        from odf.opendocument import load as odf_load  # type: ignore
+        from odf.table import Table, TableCell, TableRow  # type: ignore
+    except ImportError as exc:  # noqa: WPS440
+        raise ImportError("Для работы с .ods установите odfpy (есть в requirements.txt).") from exc
+
+    doc = odf_load(str(path))
+    tables = doc.getElementsByType(Table)
+    table = None
+    if sheet_name:
+        for t in tables:
+            if t.getAttribute("name") == sheet_name:
+                table = t
+                break
+    if table is None:
+        table = tables[0] if tables else None
+    if table is None:
+        return []
+
+    def cell_text(cell: TableCell) -> str:
+        parts: List[str] = []
+        for p in cell.getElementsByType(text.P):
+            for node in p.childNodes:
+                if node.nodeType == node.TEXT_NODE:
+                    parts.append(node.data)
+        return "".join(parts).strip()
+
+    def expand_cells(cells: List[TableCell]) -> List[TableCell]:
+        expanded: List[TableCell] = []
+        for cell in cells:
+            repeat = int(cell.getAttribute("numbercolumnsrepeated") or 1)
+            expanded.extend([cell] * repeat)
+        return expanded
+
+    rows_out: List[Dict[str, str]] = []
+    for row in table.getElementsByType(TableRow):
+        cells = expand_cells(row.getElementsByType(TableCell))
+        if not cells:
+            continue
+        personal_val = cell_text(cells[0]) if len(cells) > 0 else ""
+        addr_val = cell_text(cells[1]) if len(cells) > 1 else (cell_text(cells[0]) if cells else "")
+        if address_column:
+            # If user specified a column name, we can't map reliably without headers in ODS; skip custom mapping.
+            pass
+        if not addr_val:
+            continue
+        rows_out.append({"personal_number": personal_val, "address": addr_val})
     return rows_out
 
 def load_xml_addresses(path: Path, xpath: str) -> List[Dict[str, str]]:
@@ -165,7 +234,7 @@ def load_xml_addresses(path: Path, xpath: str) -> List[Dict[str, str]]:
     addresses: List[Dict[str, str]] = []
     for node in root.findall(query):
         if node.text and node.text.strip():
-            addresses.append({"voter_name": "", "address": node.text.strip()})
+            addresses.append({"personal_number": "", "address": node.text.strip()})
     return addresses
 
 def load_addresses(path: Path, address_column: Optional[str], sheet_name: Optional[str], xpath: Optional[str]) -> List[Dict[str, str]]:
@@ -175,6 +244,8 @@ def load_addresses(path: Path, address_column: Optional[str], sheet_name: Option
         return load_csv_addresses(path, address_column)
     if suffix in (".xlsx", ".xlsm", ".xltx", ".xltm"):
         return load_excel_addresses(path, address_column, sheet_name)
+    if suffix == ".ods":
+        return load_ods_addresses(path, address_column, sheet_name)
     if suffix == ".xml":
         return load_xml_addresses(path, xpath or ".//address")
     raise ValueError(f"Неподдерживаемое расширение файла: {suffix}")
@@ -385,15 +456,14 @@ async def process_address(page, address: str, timeout_ms: int) -> Dict[str, str]
 
 async def ensure_form_ready(page, timeout_ms: int) -> None:
     """Проверяем, что вкладка и поле поиска адреса доступны."""
-    await page.wait_for_selector(f'div.tabs div:has-text(\"{ADDRESS_TAB_TEXT}\")', timeout=timeout_ms)
+    await page.wait_for_selector(f'div.tabs div:has-text("{ADDRESS_TAB_TEXT}")', timeout=timeout_ms)
     try:
         await page.wait_for_selector(INPUT_SELECTOR, timeout=timeout_ms)
     except PlaywrightTimeoutError:
         await page.wait_for_selector(INPUT_FALLBACK, timeout=timeout_ms)
 
 async def choose_suggestion(page, address: str, timeout_ms: int) -> None:
-    Кликает подходящую подсказку в .dropdown, если она есть.
-    """
+    """Кликает подходящую подсказку в .dropdown, если она есть."""
     dropdown = page.locator(".dropdown div")
     try:
         await dropdown.first.wait_for(state="visible", timeout=min(timeout_ms, 2000))
@@ -417,12 +487,11 @@ async def choose_suggestion(page, address: str, timeout_ms: int) -> None:
 
 async def dismiss_info_modal(page, timeout_ms: int) -> None:
     """Закрываем модальное уведомление, если оно мешает вводу."""
-    Закрыть возможное модальное окно с кнопкой вроде "Ознакомлен"/"Понятно".
-    """
+    # Закрываем возможное модальное окно с кнопкой вроде "Ознакомлен"/"Понятно".
     selectors = [
-        "button:has-text(\"Ознакомлен\")",
-        "button:has-text(\"Ознакомлена\")",
-        "button:has-text(\"Понятно\")",
+        'button:has-text("Ознакомлен")',
+        'button:has-text("Ознакомлена")',
+        'button:has-text("Понятно")',
         ".g-modal__footer button",
     ]
     for sel in selectors:
@@ -446,9 +515,8 @@ def get_iframe(page):
 
 async def navigate_with_fallback(page, url: str, timeout_ms: int) -> str:
     """Открываем страницу сервиса, при отказе https пробуем http."""
-    Открыть URL, при ошибке ERR_CONNECTION_REFUSED на https попробовать http.
-    Возвращает фактически открытую ссылку.
-    """
+    # Открыть URL, при ошибке ERR_CONNECTION_REFUSED на https попробовать http.
+    # Возвращает фактически открытую ссылку.
     try:
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         return url
@@ -461,7 +529,6 @@ async def navigate_with_fallback(page, url: str, timeout_ms: int) -> str:
         raise
 
 async def run_scraper(
-    """Основной цикл Playwright: перебираем адреса, собираем результаты."""
     url: str,
     addresses: Iterable[Dict[str, str]],
     headless: bool,
@@ -469,9 +536,13 @@ async def run_scraper(
     delay: float,
     proxy: Optional[str],
 ) -> List[Dict[str, str]]:
+    """Основной цикл Playwright: перебираем адреса, собираем результаты."""
     addr_list = list(addresses)
     results: List[Dict[str, str]] = []
     total = len(addr_list)
+
+    def identity(address: Dict[str, str]) -> str:
+        return address.get("personal_number") or address.get("voter_name", "")
 
     def show_progress(done: int) -> None:
         percent = (done / total) * 100 if total else 100
@@ -498,9 +569,10 @@ async def run_scraper(
         except Exception as exc:  # noqa: BLE001
             error = f"Не удалось открыть страницу {url}: {exc}"
             for address in addr_list:
+                person = identity(address)
                 results.append(
                     {
-                        "voter_name": address.get("voter_name", ""),
+                        "personal_number": person,
                         "input_address": address["input_address"],
                         "normalized_address": address["normalized_address"],
                         "commission_title": "",
@@ -533,9 +605,10 @@ async def run_scraper(
                     print(data["error"])
                 else:
                     print("ok")
+                person = identity(address)
                 results.append(
                     {
-                        "voter_name": address.get("voter_name", ""),
+                        "personal_number": person,
                         "input_address": address["input_address"],
                         "normalized_address": address["normalized_address"],
                         **data,
@@ -543,9 +616,10 @@ async def run_scraper(
                     }
                 )
             except PlaywrightTimeoutError:
+                person = identity(address)
                 results.append(
                     {
-                        "voter_name": address.get("voter_name", ""),
+                        "personal_number": person,
                         "input_address": address["input_address"],
                         "normalized_address": address["normalized_address"],
                         "commission_title": "",
@@ -558,9 +632,10 @@ async def run_scraper(
                 )
                 print("timeout")
             except Exception as exc:  # noqa: BLE001
+                person = identity(address)
                 results.append(
                     {
-                        "voter_name": address.get("voter_name", ""),
+                        "personal_number": person,
                         "input_address": address["input_address"],
                         "normalized_address": address["normalized_address"],
                         "commission_title": "",
@@ -582,7 +657,7 @@ async def run_scraper(
 def write_results(path: Path, rows: List[Dict[str, str]]) -> None:
     """Сохраняем результат в CSV с BOM для Excel."""
     fieldnames = [
-        "voter_name",
+        "personal_number",
         "input_address",
         "normalized_address",
         "commission_title",
@@ -594,18 +669,18 @@ def write_results(path: Path, rows: List[Dict[str, str]]) -> None:
     ]
     # utf-8-sig добавляет BOM, чтобы Excel корректно открывал русский текст без кракозябр.
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     """Разбираем аргументы CLI."""
     parser = argparse.ArgumentParser(description="Парсер избирательных участков по адресу.")
-    parser.add_argument("input_file", type=Path, help="Путь к файлу CSV/XLSX/XML с адресами.")
+    parser.add_argument("input_file", type=Path, help="Путь к файлу CSV/XLSX/ODS/XML с адресами.")
     parser.add_argument("--url", required=True, help="URL страницы 'Найти свой избирательный участок'.")
     parser.add_argument("--output", type=Path, default=Path("polling_results.csv"), help="Путь для сохранения CSV результата.")
     parser.add_argument("--address-column", help="Название колонки с адресом (если нет, берется первая подходящая).")
-    parser.add_argument("--sheet", help="Название листа Excel (по умолчанию первый).")
+    parser.add_argument("--sheet", help="Название листа Excel/ODS (по умолчанию первый).")
     parser.add_argument("--xpath", help="XPath для выборки адресов из XML (по умолчанию .//address).")
     parser.add_argument("--timeout", type=int, default=20000, help="Таймаут ожидания ответа страницы в мс.")
     parser.add_argument("--delay", type=float, default=0.0, help="Пауза между запросами, секунды.")
@@ -624,9 +699,10 @@ def main(argv: List[str]) -> None:
     prepared = []
     for item in addresses:
         addr_val = item["address"]
+        person = item.get("personal_number") or item.get("voter_name", "")
         prepared.append(
             {
-                "voter_name": item.get("voter_name", ""),
+                "personal_number": person,
                 "input_address": addr_val,
                 "normalized_address": normalize_address(addr_val) if not args.no_normalize else addr_val.strip(),
             }
