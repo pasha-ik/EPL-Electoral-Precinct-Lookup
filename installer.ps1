@@ -26,6 +26,55 @@ function Get-PythonInstallerUrl {
     }
 }
 
+function Find-PythonExe {
+    param($RequestedVersion)
+    $candidates = @()
+
+    $regPaths = @(
+        "HKCU:\Software\Python\PythonCore\$RequestedVersion\InstallPath",
+        "HKLM:\Software\Python\PythonCore\$RequestedVersion\InstallPath",
+        "HKLM:\Software\WOW6432Node\Python\PythonCore\$RequestedVersion\InstallPath"
+    )
+
+    foreach ($rp in $regPaths) {
+        try {
+            $item = Get-Item $rp -ErrorAction Stop
+            $pathVal = $item.GetValue("")
+            if ($pathVal) {
+                $exe = Join-Path $pathVal "python.exe"
+                $candidates += $exe
+            }
+            $exeVal = $item.GetValue("ExecutablePath")
+            if ($exeVal) { $candidates += $exeVal }
+        } catch {
+            continue
+        }
+    }
+
+    $candidates += @(
+        $PythonExe,
+        (Join-Path $env:LocalAppData "Programs\Python\Python$($RequestedVersion.Replace('.',''))\python.exe"),
+        (Join-Path $env:LocalAppData "Programs\Python\Python$($RequestedVersion.Replace('.',''))-arm64\python.exe"),
+        (Join-Path $env:LocalAppData "Programs\Python\Python311\python.exe"),
+        (Join-Path $env:ProgramFiles "Python$($RequestedVersion.Replace('.',''))\python.exe"),
+        (Join-Path $env:ProgramFiles "Python311\python.exe"),
+        (Join-Path $env:ProgramFiles "Python311-arm64\python.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Python$($RequestedVersion.Replace('.',''))\python.exe")
+    ) | Where-Object { $_ -and $_ -ne "" }
+
+    foreach ($p in $candidates) {
+        if (Test-Path $p) { return $p }
+    }
+
+    $probe = Get-ChildItem -Path $env:LocalAppData,$env:ProgramFiles,${env:ProgramFiles(x86)} -Filter python.exe -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match "Python$($RequestedVersion.Replace('.',''))" } |
+        Select-Object -First 1
+    if ($probe) {
+        return $probe.FullName
+    }
+    return $null
+}
+
 # --- Paths ---
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $Resources = Join-Path $Root "resources"
@@ -64,28 +113,9 @@ try {
     Write-Host "Installer cleanup skipped (access denied); will ignore."
 }
 
-# Find python.exe (TargetDir sometimes ignored on ARM).
-$candidates = @(
-    $PythonExe,
-    (Join-Path $env:LocalAppData "Programs\\Python\\Python311\\python.exe"),
-    (Join-Path $env:LocalAppData "Programs\\Python\\Python311-arm64\\python.exe"),
-    (Join-Path $env:ProgramFiles "Python311\\python.exe"),
-    (Join-Path $env:ProgramFiles "Python311-arm64\\python.exe"),
-    (Join-Path ${env:ProgramFiles(x86)} "Python311\\python.exe")
-) | Where-Object { $_ -and $_ -ne "" }
-
-foreach ($p in $candidates) {
-    if (Test-Path $p) { $PythonExe = $p; break }
-}
-
-if (-not (Test-Path $PythonExe)) {
-    $probe = Get-ChildItem -Path $env:LocalAppData,$env:ProgramFiles,${env:ProgramFiles(x86)} -Filter python.exe -Recurse -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -match "Python311" } |
-        Select-Object -First 1
-    if ($probe) {
-        $PythonExe = $probe.FullName
-    }
-}
+# Find python.exe (TargetDir sometimes ignored on ARM/AMD64).
+$foundExe = Find-PythonExe -RequestedVersion "3.11"
+if ($foundExe) { $PythonExe = $foundExe }
 
 if (-not (Test-Path $PythonExe)) {
     throw "Python runtime not found (installer may have failed). Install Python 3.11 locally and rerun."
