@@ -53,6 +53,7 @@ function Find-PythonExe {
 
     $candidates += @(
         $PythonExe,
+        (Join-Path $env:LOCALAPPDATA "elektor-python\python.exe"),
         (Join-Path $env:LocalAppData "Programs\Python\Python$($RequestedVersion.Replace('.',''))\python.exe"),
         (Join-Path $env:LocalAppData "Programs\Python\Python$($RequestedVersion.Replace('.',''))-arm64\python.exe"),
         (Join-Path $env:LocalAppData "Programs\Python\Python311\python.exe"),
@@ -81,41 +82,81 @@ $Resources = Join-Path $Root "resources"
 $ScriptToPack = Join-Path $Resources "gui_app.py"
 $IconPath = Join-Path $Resources "app.ico"
 Set-Location $Root
-$PyDir = Join-Path $Root ".py-runtime"
-$PythonExe = Join-Path $PyDir "python.exe"
+$PyDir = Join-Path $env:LOCALAPPDATA "elektor-python"
+$PythonExe = $null
 $InstallerPath = Join-Path $Root "python-installer.exe"
 
-# --- Download full Python installer (with Tk) ---
-if (Test-Path $PyDir) { Remove-Item $PyDir -Recurse -Force }
-if (Test-Path $InstallerPath) { Remove-Item $InstallerPath -Force }
-New-Item -ItemType Directory -Force -Path $PyDir | Out-Null
+# --- Locate or install Python runtime (with Tk) ---
+$foundExe = Find-PythonExe -RequestedVersion "3.11"
+if ($foundExe) {
+    $PythonExe = $foundExe
+    Write-Host "==> Using existing Python: $PythonExe"
+} else {
+    if (Test-Path $PyDir) { Remove-Item $PyDir -Recurse -Force }
+    if (Test-Path $InstallerPath) { Remove-Item $InstallerPath -Force }
+    New-Item -ItemType Directory -Force -Path $PyDir | Out-Null
 
-$pyUrl = Get-PythonInstallerUrl -Version $PythonVersion
-Write-Host "==> Downloading Python $PythonVersion installer ($pyUrl)"
-Invoke-WebRequest -Uri $pyUrl -OutFile $InstallerPath
+    $arch = $env:PROCESSOR_ARCHITECTURE.ToLower()
+    $localInstaller = $null
+    if ($arch -eq "amd64") {
+        $localInstaller = Join-Path $Resources "python\python-$PythonVersion-amd64.exe"
+    } elseif ($arch -eq "arm64") {
+        $localInstaller = Join-Path $Resources "python\python-$PythonVersion-arm64.exe"
+    }
 
-Write-Host "==> Installing local Python runtime (with Tk) to $PyDir"
-$installArgs = @(
-    "/quiet",
-    "InstallAllUsers=0",
-    "Include_pip=1",
-    "Include_tcltk=1",
-    "PrependPath=0",
-    "AppendPath=0",
-    "SimpleInstall=1",
-    "TargetDir=$PyDir"
-)
-$proc = Start-Process -FilePath $InstallerPath -ArgumentList $installArgs -NoNewWindow -PassThru -Wait
-if ($proc.ExitCode -ne 0) { throw "Python installer failed with exit code $($proc.ExitCode)" }
-try {
-    Remove-Item $InstallerPath -Force -ErrorAction Stop
-} catch {
-    Write-Host "Installer cleanup skipped (access denied); will ignore."
+    if ($localInstaller -and (Test-Path $localInstaller)) {
+        Write-Host "==> Using bundled Python installer: $localInstaller"
+        Copy-Item -Force $localInstaller $InstallerPath
+    } else {
+        $pyUrl = Get-PythonInstallerUrl -Version $PythonVersion
+        Write-Host "==> Downloading Python $PythonVersion installer ($pyUrl)"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $maxAttempts = 3
+        for ($i=1; $i -le $maxAttempts; $i++) {
+            try {
+                Invoke-WebRequest -Uri $pyUrl -OutFile $InstallerPath -UseBasicParsing
+                break
+            } catch {
+                Write-Host "Download attempt $i failed: $($_.Exception.Message)" -ForegroundColor Yellow
+                if ($i -eq $maxAttempts) { throw }
+                Start-Sleep -Seconds 3
+            }
+        }
+    }
+
+    Write-Host "==> Installing local Python runtime (with Tk) to $PyDir"
+    $installArgs = @(
+        "/quiet",
+        "InstallAllUsers=0",
+        "Include_pip=1",
+        "Include_tcltk=1",
+        "PrependPath=0",
+        "AppendPath=0",
+        "SimpleInstall=1",
+        "TargetDir=$PyDir"
+    )
+    $proc = Start-Process -FilePath $InstallerPath -ArgumentList $installArgs -NoNewWindow -PassThru -Wait
+    if ($proc.ExitCode -ne 0) { throw "Python installer failed with exit code $($proc.ExitCode)" }
+    try {
+        Remove-Item $InstallerPath -Force -ErrorAction Stop
+    } catch {
+        Write-Host "Installer cleanup skipped (access denied); will ignore."
+    }
+    $PythonExe = Join-Path $PyDir "python.exe"
 }
 
 # Find python.exe (TargetDir sometimes ignored on ARM/AMD64).
 $foundExe = Find-PythonExe -RequestedVersion "3.11"
 if ($foundExe) { $PythonExe = $foundExe }
+
+if (-not (Test-Path $PythonExe)) {
+    Write-Host "Python 3.11 not found, scanning for any python.exe..." -ForegroundColor Yellow
+    $probeAny = Get-ChildItem -Path $env:LOCALAPPDATA,$env:ProgramFiles,${env:ProgramFiles(x86)},$env:SystemDrive\ -Filter python.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($probeAny) {
+        $PythonExe = $probeAny.FullName
+        Write-Host "Using detected Python: $PythonExe" -ForegroundColor Yellow
+    }
+}
 
 if (-not (Test-Path $PythonExe)) {
     throw "Python runtime not found (installer may have failed). Install Python 3.11 locally and rerun."

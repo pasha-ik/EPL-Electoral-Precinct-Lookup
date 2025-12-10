@@ -7,3 +7,4 @@ polling_results.csv
 elektor.zip
 .gitignore
 *.xlsx
+resources/python/python-3.11.9-amd64.exe
