@@ -26,6 +26,21 @@ EMPTY_RESULT_SELECTOR = ".find-election-empty"
 NO_DATA_TEXT = "сведения об избирательном участке"
 
 
+def _is_header_row(personal: str, address: str) -> bool:
+    """Пытаемся распознать строку-заголовок, чтобы не считать её данными."""
+    p = personal.lower()
+    a = address.lower()
+    keywords = ("табель", "персон", "фио", "сотруд", "номер", "id")
+    if any(k in p for k in keywords) or "адрес" in p:
+        return True
+    if "адрес" in a or "address" in a:
+        return True
+    # если оба поля без цифр и короткие — вероятно, заголовок
+    if (not any(ch.isdigit() for ch in personal)) and (not any(ch.isdigit() for ch in address)):
+        return True
+    return False
+
+
 def infer_address_field(fieldnames: Optional[List[str]]) -> Optional[str]:
     """Определяем колонку с адресом по заголовкам, если пользователь не указал явно."""
     if not fieldnames:
@@ -63,7 +78,10 @@ def load_csv_addresses(path: Path, address_column: Optional[str]) -> List[Dict[s
                         personal_number = row.get(first_field, "").strip()
                 rows.append({"personal_number": personal_number, "address": addr})
             if rows:
-                return rows
+                if rows and _is_header_row(rows[0].get("personal_number", ""), rows[0].get("address", "")):
+                    rows = rows[1:]
+                if rows:
+                    return rows
 
         handle.seek(0)
         simple_reader = csv.reader(handle, dialect=dialect)
@@ -80,6 +98,8 @@ def load_csv_addresses(path: Path, address_column: Optional[str]) -> List[Dict[s
             if not addr:
                 continue
             rows.append({"personal_number": personal_number, "address": addr})
+        if rows and _is_header_row(rows[0].get("personal_number", ""), rows[0].get("address", "")):
+            rows = rows[1:]
         return rows
 
 def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: Optional[str]) -> List[Dict[str, str]]:
@@ -149,6 +169,8 @@ def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: 
 
     if col_index is not None:
         rows_out = collect_rows(col_index, personal_index_for(col_index))
+        if rows_out and _is_header_row(rows_out[0].get("personal_number", ""), rows_out[0].get("address", "")):
+            rows_out = rows_out[1:]
         if rows_out:
             return rows_out
 
@@ -162,6 +184,8 @@ def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: 
             best_idx = idx
     if best_idx is not None and best_score > 0:
         rows_out = collect_rows(best_idx, personal_index_for(best_idx))
+        if rows_out and _is_header_row(rows_out[0].get("personal_number", ""), rows_out[0].get("address", "")):
+            rows_out = rows_out[1:]
         if rows_out:
             return rows_out
 
@@ -169,7 +193,10 @@ def load_excel_addresses(path: Path, address_column: Optional[str], sheet_name: 
         col_values = [str(r[idx]).strip() for r in all_rows if r and len(r) > idx and r[idx]]
         if col_values:
             personal_val = str(all_rows[0][0]).strip() if all_rows and all_rows[0] else ""
-            return [{"personal_number": personal_val, "address": val} for val in col_values]
+            rows_final = [{"personal_number": personal_val, "address": val} for val in col_values]
+            if rows_final and _is_header_row(rows_final[0].get("personal_number", ""), rows_final[0].get("address", "")):
+                rows_final = rows_final[1:]
+            return rows_final
     return []
 
 def load_ods_addresses(path: Path, address_column: Optional[str], sheet_name: Optional[str]) -> List[Dict[str, str]]:
@@ -222,6 +249,8 @@ def load_ods_addresses(path: Path, address_column: Optional[str], sheet_name: Op
         if not addr_val:
             continue
         rows_out.append({"personal_number": personal_val, "address": addr_val})
+    if rows_out and _is_header_row(rows_out[0].get("personal_number", ""), rows_out[0].get("address", "")):
+        rows_out = rows_out[1:]
     return rows_out
 
 def load_xml_addresses(path: Path, xpath: str) -> List[Dict[str, str]]:

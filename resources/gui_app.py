@@ -23,7 +23,7 @@ from openpyxl import Workbook
 from polling_parser import load_addresses, normalize_address, run_scraper, write_results
 
 DEFAULT_URL = "http://www.cikrf.ru/digital-services/nayti-svoy-izbiratelnyy-uchastok/"
-DEFAULT_TIMEOUT = 90000  # мс
+DEFAULT_TIMEOUT = 20000  # мс
 DEFAULT_DELAY = 1000  # мс
 PROGRESS_PREFIX = "[GUI]"
 OUTPUT_CHOICES = [
