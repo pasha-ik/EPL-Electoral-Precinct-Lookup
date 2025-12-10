@@ -4,8 +4,8 @@ import contextlib
 import sys
 import threading
 import tkinter as tk
-from pathlib import Path
 from tkinter import filedialog, messagebox
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from fpdf import FPDF
@@ -33,9 +33,14 @@ OUTPUT_CHOICES = [
     ("xml", "XML"),
     ("pdf", "PDF"),
 ]
-BG_MAIN = "#ffffff"
+BG_MAIN = "#f6f7fb"
+CARD_BG = "#ffffff"
+BORDER = "#dfe3ec"
+ACCENT = "#2b74f7"
+ACCENT_HOVER = "#1f64d8"
+TEXT_MAIN = "#0f172a"
 TEXT_MUTED = "#6b7280"
-LOG_BG = "#f8fafc"
+LOG_BG = "#f2f4f8"
 LOG_FG = "#0f172a"
 
 
@@ -52,8 +57,8 @@ class ParserApp:
         self._build_ui()
 
     def _build_ui(self) -> None:
-        padx = 10
-        pady = 6
+        padx = 12
+        pady = 8
         self.root.grid_columnconfigure(0, weight=1)
 
         title = tk.Label(
@@ -61,34 +66,54 @@ class ParserApp:
             text="Входные данные: 1 столбец – Табельный номер сотрудника, 2 столбец – Адрес регистрации (поддерживаются форматы: ODS, XLSX, CSV, XML)",
             anchor="w",
             justify="left",
-            wraplength=680,
+            wraplength=740,
             bg=BG_MAIN,
-            fg="#1f2937",
-            font=("Segoe UI", 11, "bold"),
+            fg=TEXT_MAIN,
+            font=("Segoe UI Variable", 12, "bold"),
         )
-        title.grid(row=0, column=0, sticky="we", padx=padx, pady=pady)
+        title.grid(row=0, column=0, sticky="we", padx=padx, pady=(pady, 4))
 
-        drop_frame = tk.Frame(self.root, bd=1, relief="solid", height=80, bg=BG_MAIN, highlightbackground="#d1d5db")
-        drop_frame.grid(row=1, column=0, sticky="we", padx=padx, pady=pady)
+        drop_frame = tk.Frame(self.root, bd=0, bg=BG_MAIN)
+        drop_frame.grid(row=1, column=0, sticky="we", padx=padx, pady=(0, pady))
         drop_frame.grid_columnconfigure(0, weight=1)
-        drop_label = tk.Label(drop_frame, text="Перетащите файл сюда или выберите вручную", fg=TEXT_MUTED, bg=BG_MAIN, font=("Segoe UI", 10))
-        drop_label.grid(row=0, column=0, sticky="we", padx=6, pady=6)
 
-        entry = tk.Entry(drop_frame, textvariable=self.file_var, state="readonly", relief="flat", highlightthickness=0, bd=0, font=("Segoe UI", 10), background="#ffffff")
-        entry.grid(row=1, column=0, sticky="we", padx=6, pady=(0, 6))
+        card = tk.Frame(drop_frame, bg=CARD_BG, bd=0, highlightthickness=1, highlightbackground=BORDER)
+        card.grid(row=0, column=0, columnspan=2, sticky="we")
+        card.grid_columnconfigure(0, weight=1)
 
-        tk.Button(drop_frame, text="Обзор…", command=self.choose_file).grid(row=1, column=1, padx=(6, 6), pady=(0, 6))
+        drop_label = tk.Label(card, text="Перетащите файл сюда или выберите вручную", fg=TEXT_MUTED, bg=CARD_BG, font=("Segoe UI Variable", 10))
+        drop_label.grid(row=0, column=0, columnspan=2, sticky="we", padx=10, pady=(10, 4))
 
-        self._enable_dnd(drop_frame, entry)
+        entry = tk.Entry(card, textvariable=self.file_var, state="readonly", relief="flat", highlightthickness=1, highlightbackground=BORDER, font=("Segoe UI", 10), background=CARD_BG)
+        entry.grid(row=1, column=0, sticky="we", padx=10, pady=(0, 10))
+
+        browse_btn = tk.Button(card, text="Обзор…", command=self.choose_file, bg=CARD_BG, relief="solid", bd=1, highlightthickness=0, fg=TEXT_MAIN, activebackground="#e5e7eb")
+        browse_btn.grid(row=1, column=1, padx=(6, 10), pady=(0, 10))
+
+        self._enable_dnd(card, entry)
 
         btn_frame = tk.Frame(self.root, bg=BG_MAIN)
-        btn_frame.grid(row=2, column=0, sticky="w", padx=padx, pady=pady)
-        self.start_btn = tk.Button(btn_frame, text="Старт", command=self.start, width=14, bg="#2563eb", fg="white", activebackground="#1d4ed8", relief="flat")
+        btn_frame.grid(row=2, column=0, sticky="w", padx=padx, pady=(4, pady))
+        self.start_btn = tk.Button(
+            btn_frame,
+            text="Старт",
+            command=self.start,
+            width=14,
+            bg=ACCENT,
+            fg="white",
+            activebackground=ACCENT_HOVER,
+            activeforeground="white",
+            relief="flat",
+            font=("Segoe UI Variable", 11, "bold"),
+            cursor="hand2",
+            padx=10,
+            pady=6,
+        )
         self.start_btn.pack(side=tk.LEFT, padx=(0, 10))
 
-        tk.Label(self.root, textvariable=self.status_var, fg="#444", bg=BG_MAIN).grid(row=3, column=0, sticky="w", padx=padx, pady=(0, 4))
-        tk.Label(self.root, text="Лог выполнения", bg=BG_MAIN, fg="#111827", font=("Segoe UI", 10, "bold")).grid(row=4, column=0, sticky="w", padx=padx)
-        self.log_box = tk.Text(self.root, height=18, width=90, state="disabled", wrap="word", bg=LOG_BG, fg=LOG_FG, insertbackground=LOG_FG)
+        tk.Label(self.root, textvariable=self.status_var, fg=TEXT_MUTED, bg=BG_MAIN, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w", padx=padx, pady=(0, 6))
+        tk.Label(self.root, text="Лог выполнения", bg=BG_MAIN, fg=TEXT_MAIN, font=("Segoe UI Variable", 11, "bold")).grid(row=4, column=0, sticky="w", padx=padx, pady=(0, 4))
+        self.log_box = tk.Text(self.root, height=18, width=90, state="disabled", wrap="word", bg=LOG_BG, fg=LOG_FG, insertbackground=LOG_FG, relief="flat", font=("Consolas", 10))
         self.log_box.grid(row=5, column=0, sticky="nsew", padx=padx, pady=(0, pady))
         self.root.grid_rowconfigure(4, weight=0)
         self.root.grid_rowconfigure(5, weight=1)
